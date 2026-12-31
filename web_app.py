@@ -129,6 +129,12 @@ BASE_HEADERS = {
     "X-IG-App-ID": IG_APP_ID,
     "X-Requested-With": "XMLHttpRequest",
 }
+# Without these, Instagram answers API calls with its HTML page instead of JSON.
+API_HEADERS = {
+    "Sec-Fetch-Site": "same-origin",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Dest": "empty",
+}
 
 
 def _make_ig_session():
@@ -193,7 +199,7 @@ def _record_rate_limit(retry_after=None):
 def _fetch_media_v1(media_id):
     _check_rate_limit()
     s = _make_ig_session()
-    r = s.get(f"https://www.instagram.com/api/v1/media/{media_id}/info/", timeout=20)
+    r = s.get(f"https://www.instagram.com/api/v1/media/{media_id}/info/", headers=API_HEADERS, timeout=20)
     if r.status_code == 429:
         _record_rate_limit(r.headers.get("Retry-After"))
         raise ConnectionAbortedError("v1 API rate-limited (429)")
@@ -226,6 +232,7 @@ def _fetch_media_graphql(shortcode):
             "variables": json.dumps({"shortcode": shortcode}),
         },
         headers={
+            **API_HEADERS,
             "X-FB-Friendly-Name": "PolarisPostActionLoadPostQueryQuery",
             "X-CSRFToken": csrf,
             "Referer": f"https://www.instagram.com/p/{shortcode}/",
@@ -300,7 +307,7 @@ def fetch_media_info(media_id, shortcode=None):
 
 def _fetch_user_id_v1(username):
     s = _make_ig_session()
-    r = s.get(f"https://www.instagram.com/api/v1/users/web_profile_info/?username={username}", timeout=20)
+    r = s.get(f"https://www.instagram.com/api/v1/users/web_profile_info/?username={username}", headers=API_HEADERS, timeout=20)
     if r.status_code == 429:
         raise ConnectionAbortedError("v1 user lookup rate-limited (429)")
     if r.status_code != 200:
@@ -313,7 +320,7 @@ def _fetch_user_id_v1(username):
 
 def _fetch_user_id_search(username):
     s = _make_ig_session()
-    r = s.get("https://www.instagram.com/web/search/topsearch/", params={"query": username}, timeout=20)
+    r = s.get("https://www.instagram.com/web/search/topsearch/", params={"query": username}, headers=API_HEADERS, timeout=20)
     if r.status_code == 429:
         raise ConnectionAbortedError("Search API also rate-limited (429)")
     if r.status_code != 200:
@@ -346,7 +353,7 @@ def fetch_user_id(username):
 
 def fetch_stories(ig_user_id):
     s = _make_ig_session()
-    r = s.get(f"https://www.instagram.com/api/v1/feed/reels_media/?reel_ids={ig_user_id}", timeout=20)
+    r = s.get(f"https://www.instagram.com/api/v1/feed/reels_media/?reel_ids={ig_user_id}", headers=API_HEADERS, timeout=20)
     if r.status_code == 429:
         _record_rate_limit(r.headers.get("Retry-After"))
         raise ConnectionAbortedError("Instagram rate-limited. Try again in ~60s.")
