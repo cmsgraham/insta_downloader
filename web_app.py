@@ -15,11 +15,13 @@ import requests
 import threading
 import uuid
 import hmac
+import hashlib
+from datetime import timedelta
 import shutil
 from pathlib import Path
 
 import yt_dlp
-from flask import Flask, render_template_string, request, jsonify, session, send_from_directory
+from flask import Flask, render_template_string, request, jsonify, session, send_from_directory, redirect
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", secrets.token_hex(32))
@@ -32,6 +34,8 @@ os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
 FILE_TTL = int(os.environ.get("FILE_TTL_SECONDS", "3600"))
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
+SITE_PASSWORD = os.environ.get("SITE_PASSWORD", "")
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=90)
 
 # ──────────────────────────────────────────────
 #  Server-wide Instagram session (from cookies.txt)
@@ -620,6 +624,59 @@ threading.Thread(target=_cleanup_loop, daemon=True).start()
 
 
 # ──────────────────────────────────────────────
+#  Site password
+# ──────────────────────────────────────────────
+
+PUBLIC_ENDPOINTS = {"login", "api_health", "api_admin_reload", "robots_txt"}
+LOGIN_MAX_FAILURES = 10
+LOGIN_WINDOW = 15 * 60
+_login_failures = {}  # ip -> [timestamps]
+_login_lock = threading.Lock()
+
+
+def _auth_mark():
+    # Tied to the password, so changing it logs everyone out.
+    return hmac.new(app.secret_key.encode(), b"site:" + SITE_PASSWORD.encode(), hashlib.sha256).hexdigest()
+
+
+def _is_logged_in():
+    return bool(SITE_PASSWORD) and hmac.compare_digest(str(session.get("auth", "")), _auth_mark())
+
+
+@app.before_request
+def _require_login():
+    if request.endpoint in PUBLIC_ENDPOINTS or _is_logged_in():
+        return None
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "Please reload the page and log in."}), 401
+    return redirect("/login")
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "GET":
+        return redirect("/") if _is_logged_in() else render_template_string(LOGIN_TEMPLATE, error="")
+    if not SITE_PASSWORD:
+        return render_template_string(LOGIN_TEMPLATE, error="No site password is set on the server."), 503
+    ip = request.headers.get("X-Real-IP") or request.remote_addr  # set by nginx
+    now = time.time()
+    with _login_lock:
+        for k in [k for k, v in _login_failures.items() if now - v[-1] > LOGIN_WINDOW]:
+            del _login_failures[k]
+        recent = [t for t in _login_failures.get(ip, []) if now - t < LOGIN_WINDOW]
+        if len(recent) >= LOGIN_MAX_FAILURES:
+            return render_template_string(LOGIN_TEMPLATE, error="Too many attempts. Try again in 15 minutes."), 429
+        given = request.form.get("password", "").strip()
+        if not hmac.compare_digest(given.encode(), SITE_PASSWORD.encode()):
+            _login_failures[ip] = recent + [now]
+            return render_template_string(LOGIN_TEMPLATE, error="Wrong password."), 401
+        _login_failures.pop(ip, None)
+    session.permanent = True
+    session["auth"] = _auth_mark()
+    return redirect("/")
+
+
+# ──────────────────────────────────────────────
 #  Routes
 # ──────────────────────────────────────────────
 
@@ -684,7 +741,7 @@ def serve_file(filename):
 @app.route("/robots.txt")
 def robots_txt():
     return app.response_class(
-        "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /downloads/\n\nSitemap: https://freedl.website/sitemap.xml\n",
+        "User-agent: *\nDisallow: /\n",
         mimetype="text/plain",
     )
 
@@ -705,6 +762,37 @@ def sitemap_xml():
 # ──────────────────────────────────────────────
 #  HTML Template
 # ──────────────────────────────────────────────
+
+LOGIN_TEMPLATE = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<title>FreeDL — Log in</title>
+<style>
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0a0a0a; color: #f5f5f5; font-family: system-ui, sans-serif; }
+    form { width: 100%; max-width: 340px; margin: 16px; padding: 24px; box-sizing: border-box; background: #161616; border: 1px solid #2a2a2a; border-radius: 14px; }
+    h1 { margin: 0 0 18px; font-size: 22px; }
+    label { display: block; margin-bottom: 6px; color: #aaa; font-size: 14px; }
+    input, button { width: 100%; box-sizing: border-box; padding: 14px; border-radius: 10px; font-size: 16px; }
+    input { background: #0a0a0a; color: inherit; border: 1px solid #444; }
+    button { margin-top: 14px; border: 0; background: #c9245c; color: #fff; font-weight: 600; cursor: pointer; }
+    p { margin: 12px 0 0; color: #ff8080; font-size: 14px; }
+</style>
+</head>
+<body>
+<form method="post" action="/login">
+    <h1>FreeDL</h1>
+    <input type="text" name="username" value="freedl" autocomplete="username" hidden>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" autocapitalize="none" required autofocus>
+    <button type="submit">Log in</button>
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+</form>
+</body>
+</html>
+"""
 
 HTML_TEMPLATE = r"""
 <!DOCTYPE html>

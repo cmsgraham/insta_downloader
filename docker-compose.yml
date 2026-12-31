@@ -2,11 +2,12 @@ services:
   app:
     build: .
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"  # nginx only
     environment:
-      - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
+      - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY in .env}
       - FILE_TTL_SECONDS=3600
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - SITE_PASSWORD=${SITE_PASSWORD:?set SITE_PASSWORD in .env}
     volumes:
       - downloads:/app/downloads
       - ./cookies.txt:/app/cookies.txt:ro
